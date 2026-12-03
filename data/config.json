@@ -1,0 +1,36 @@
+{
+  "1563050607084834889": {
+    "welcome_channel": 1577810501960732895,
+    "leave_channel": 1577810504095760415,
+    "verification_channel": 1577810505706504263,
+    "verification_logs_channel": 1577810508189409482,
+    "ticket_panel_channel": 1577810511247048754,
+    "ticket_category": 1577810489290002552,
+    "system_category": 1577810495002378287,
+    "community_category": 1577810499536429102,
+    "youtube_channel": 1577820674817396786,
+    "bot_logs_channel": 1577810516745785485,
+    "verified_role": 1577707593214726154,
+    "channel_name_style": "normal",
+    "font_url": null,
+    "font_file": null,
+    "youtube_feeds": {}
+  },
+  "1567496047196901396": {
+    "welcome_channel": 1577818180632576172,
+    "leave_channel": 1577810570692792411,
+    "verification_channel": 1577810572848926951,
+    "verification_logs_channel": 1577810574824308877,
+    "ticket_panel_channel": 1577810579379322891,
+    "ticket_category": 1577810562425954474,
+    "system_category": 1577810564313255936,
+    "community_category": 1577810566309879909,
+    "youtube_channel": 1577820739128533032,
+    "bot_logs_channel": 1577810584261361754,
+    "verified_role": 1568748936519225346,
+    "channel_name_style": "normal",
+    "font_url": null,
+    "font_file": null,
+    "youtube_feeds": {}
+  }
+}
