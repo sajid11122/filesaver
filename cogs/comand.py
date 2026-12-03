@@ -235,7 +235,6 @@ class CommandCog(commands.Cog):
         self._panel_locks = {}
         self._music_locks = {}
         self.youtube_loop.start()
-        self.restore_guard.start()
 
     async def cog_load(self):
         self.bot.add_view(TicketView(self))
@@ -244,74 +243,6 @@ class CommandCog(commands.Cog):
 
     def cog_unload(self):
         self.youtube_loop.cancel()
-        self.restore_guard.cancel()
-
-    @commands.Cog.listener()
-    async def on_ready(self):
-        # Run setup for servers the bot was ALREADY in before this process started.
-        # on_guild_join alone does not run for existing servers.
-        if self._startup_auto_setup_done:
-            return
-        self._startup_auto_setup_done = True
-        await self.bot.wait_until_ready()
-        print(f"[Auto Setup] Startup scan: {len(self.bot.guilds)} server(s)")
-        await self.auto_setup_all_guilds()
-
-    @commands.Cog.listener()
-    async def on_guild_join(self, guild: discord.Guild):
-        # Create the server structure immediately after the bot joins.
-        try:
-            await self.setup_server(guild, announce=True)
-        except Exception as e:
-            print(f"[Auto Setup / New Guild] {guild.name}: {e}")
-
-    @commands.Cog.listener()
-    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel):
-        # Restore managed structure if a managed category/channel is deleted.
-        managed = {WELCOME_CHANNEL_NAME, LEAVE_CHANNEL_NAME, VERIFICATION_CHANNEL_NAME,
-                   VERIFICATION_LOGS_CHANNEL_NAME, TICKET_PANEL_CHANNEL_NAME,
-                   BOT_LOGS_CHANNEL_NAME, YOUTUBE_ANNOUNCEMENT_CHANNEL_NAME,
-                   TICKET_CATEGORY_NAME, SYSTEM_CATEGORY_NAME, COMMUNITY_CATEGORY_NAME}
-        if channel.name in managed:
-            await asyncio.sleep(2)
-            try:
-                await self.setup_server(channel.guild, announce=False)
-                print(f"[Auto Restore] Restored deleted resource: {channel.name} ({channel.guild.name})")
-            except Exception as e:
-                print(f"[Auto Restore ERROR] {channel.guild.name}: {type(e).__name__}: {e}")
-
-    @commands.Cog.listener()
-    async def on_guild_role_delete(self, role: discord.Role):
-        if role.name == VERIFIED_ROLE_NAME:
-            await asyncio.sleep(2)
-            try:
-                await self.setup_server(role.guild, announce=False)
-                print(f"[Auto Restore] Recreated deleted Verified role in {role.guild.name}")
-            except Exception as e:
-                print(f"[Auto Restore ROLE ERROR] {role.guild.name}: {e}")
-
-    @tasks.loop(minutes=AUTO_RESTORE_INTERVAL_MINUTES)
-    async def restore_guard(self):
-        if not AUTO_SETUP_ENABLED or not AUTO_RESTORE_ENABLED or not self.bot.is_ready():
-            return
-        for guild in list(self.bot.guilds):
-            try:
-                await self.setup_server(guild, announce=False)
-            except Exception as e:
-                print(f"[Restore Watchdog ERROR] {guild.name}: {type(e).__name__}: {e}")
-
-    @restore_guard.before_loop
-    async def before_restore_guard(self):
-        await self.bot.wait_until_ready()
-
-    async def auto_setup_all_guilds(self):
-        for guild in self.bot.guilds:
-            try:
-                await self.setup_server(guild, announce=False)
-            except discord.Forbidden as e:
-                print(f"[Auto Setup PERMISSION ERROR] {guild.name}: {e}. Check Manage Channels/Manage Roles and bot role position.")
-            except Exception as e:
-                print(f"[Auto Setup ERROR] {guild.name}: {type(e).__name__}: {e}")
 
     async def get_or_create_category(self, guild, name, reason, existing_id=None):
         cat = guild.get_channel(existing_id) if existing_id else None
@@ -323,7 +254,7 @@ class CommandCog(commands.Cog):
             await cat.edit(name=name, reason="Restore managed category name")
         return cat
 
-    async def get_or_create_text(self, guild, name, category=None, reason="Auto setup", existing_id=None):
+    async def get_or_create_text(self, guild, name, category=None, reason="Manual setup", existing_id=None):
         # Reuse the saved channel ID first, even if someone renamed the channel.
         channel = guild.get_channel(existing_id) if existing_id else None
         if not isinstance(channel, discord.TextChannel):
@@ -344,13 +275,10 @@ class CommandCog(commands.Cog):
         if role is None:
             role = discord.utils.get(guild.roles, name=name)
         if not role:
-            role = await guild.create_role(name=name, reason="Auto setup")
+            role = await guild.create_role(name=name, reason="Manual setup")
         return role
 
     async def setup_server(self, guild, announce=True):
-        if not AUTO_SETUP_ENABLED:
-            print(f"[Auto Setup] Disabled by AUTO_SETUP_ENABLED in .env; skipped {guild.name}")
-            return
         lock = self._guild_setup_locks.setdefault(guild.id, asyncio.Lock())
         async with lock:
             return await self._setup_server_unlocked(guild, announce=announce)
@@ -392,7 +320,7 @@ class CommandCog(commands.Cog):
                     verified = discord.utils.get(guild.roles, name=VERIFIED_ROLE_NAME)
                 if verified is None:
                     verified = await guild.create_role(name=VERIFIED_ROLE_NAME, hoist=True, mentionable=False,
-                                                       reason="Auto setup: verified member role")
+                                                       reason="Manual setup: verified member role")
                 elif not verified.hoist:
                     await verified.edit(hoist=True, reason="Display verified members separately")
             except discord.Forbidden:
@@ -537,8 +465,11 @@ class CommandCog(commands.Cog):
         save_config(data)
 
         await self.ensure_panels(verify, ticket_panel)
-        if announce:
-            await guild.system_channel.send("⚙️ Server auto-setup complete.") if guild.system_channel else None
+        if announce and guild.system_channel:
+            try:
+                await guild.system_channel.send("⚙️ Server setup completed by an administrator.")
+            except discord.Forbidden:
+                pass
 
     async def ensure_panels(self, verify_channel, ticket_channel):
         lock = self._panel_locks.setdefault(ticket_channel.guild.id, asyncio.Lock())
@@ -612,10 +543,10 @@ class CommandCog(commands.Cog):
         log_id = cfg.get("verification_logs_channel")
         role = guild.get_role(role_id) if role_id else None
         if not role:
-            await self.setup_server(guild, announce=False)
-            _, _, cfg = guild_cfg(guild.id)
-            role = guild.get_role(cfg.get("verified_role"))
-            log_id = cfg.get("verification_logs_channel")
+            return await interaction.response.send_message(
+                "⚠️ Server setup is not complete. Ask an administrator to run `/setup` first.",
+                ephemeral=True
+            )
 
         if role and role in interaction.user.roles:
             return await interaction.response.send_message("You are already verified. Welcome to the community!", ephemeral=True)
@@ -679,11 +610,10 @@ class CommandCog(commands.Cog):
             _, _, cfg = guild_cfg(guild.id)
             cat = guild.get_channel(cfg.get("ticket_category"))
             if not isinstance(cat, discord.CategoryChannel):
-                await self.setup_server(guild, announce=False)
-                _, _, cfg = guild_cfg(guild.id)
-                cat = guild.get_channel(cfg.get("ticket_category"))
-            if not isinstance(cat, discord.CategoryChannel):
-                return await interaction.followup.send("Ticket setup is unavailable. Please contact a server administrator.", ephemeral=True)
+                return await interaction.followup.send(
+                    "Ticket setup is unavailable. Ask a server administrator to run `/setup` first.",
+                    ephemeral=True
+                )
 
             # Re-check after setup and immediately before creating the channel.
             existing = next((ch for ch in guild.text_channels if (
@@ -741,6 +671,32 @@ class CommandCog(commands.Cog):
             except Exception as e:
                 print(f"[Ticket Create Error] {guild.name}: {type(e).__name__}: {e}")
                 await interaction.followup.send("Something went wrong while creating your ticket. Please try again or contact staff.", ephemeral=True)
+
+    @app_commands.command(name="setup", description="Create the bot's server categories, channels and Verified role")
+    @app_commands.check(is_admin)
+    async def setup_command(self, interaction: discord.Interaction):
+        if not interaction.guild:
+            return await interaction.response.send_message(
+                "Use `/setup` inside a server.", ephemeral=True
+            )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await self.setup_server(interaction.guild, announce=True)
+            await interaction.followup.send(
+                "✅ **Manual server setup completed.** Categories, channels, role and panels have been checked/created. "
+                "No automatic setup will run on startup or when the bot joins.",
+                ephemeral=True
+            )
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "❌ I need **Manage Channels** and **Manage Roles** permissions, and my bot role must be high enough.",
+                ephemeral=True
+            )
+        except Exception as exc:
+            print(f"[Manual Setup ERROR] {interaction.guild.name}: {type(exc).__name__}: {exc}")
+            await interaction.followup.send(
+                f"❌ Setup failed: `{type(exc).__name__}: {exc}`", ephemeral=True
+            )
 
     @app_commands.command(name="font", description="Upload a font file or provide a direct font URL, then style managed channel names")
     @app_commands.describe(
@@ -829,7 +785,30 @@ class CommandCog(commands.Cog):
             cfg["channel_name_style"] = "bold_unicode"
             data[gid] = cfg
             save_config(data)
-            await self.setup_server(interaction.guild, announce=False)
+
+            # Styling only renames resources already recorded by /setup.
+            # It never creates categories/channels or roles.
+            rename_targets = {
+                "welcome_channel": WELCOME_CHANNEL_NAME,
+                "leave_channel": LEAVE_CHANNEL_NAME,
+                "verification_channel": VERIFICATION_CHANNEL_NAME,
+                "verification_logs_channel": VERIFICATION_LOGS_CHANNEL_NAME,
+                "ticket_panel_channel": TICKET_PANEL_CHANNEL_NAME,
+                "bot_logs_channel": BOT_LOGS_CHANNEL_NAME,
+                "youtube_channel": YOUTUBE_ANNOUNCEMENT_CHANNEL_NAME,
+                "ticket_category": TICKET_CATEGORY_NAME,
+                "system_category": SYSTEM_CATEGORY_NAME,
+                "community_category": COMMUNITY_CATEGORY_NAME,
+            }
+            renamed = 0
+            for config_key, base_name in rename_targets.items():
+                resource = interaction.guild.get_channel(cfg.get(config_key)) if cfg.get(config_key) else None
+                if resource is not None:
+                    new_name = styled_resource_name(base_name, cfg)
+                    if resource.name != new_name:
+                        await resource.edit(name=new_name, reason="Apply configured Unicode channel-name style")
+                    renamed += 1
+
             await interaction.followup.send(
                 "✨ **CHANNEL NAME STYLE UPDATED**\n"
                 "The font file was saved in `assets`. Discord does not apply uploaded font files to channel names, "
